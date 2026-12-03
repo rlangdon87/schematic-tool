@@ -2,6 +2,10 @@
 
 The live version shows next to "Schematic Builder" in the top bar; click it for this list.
 
+## v1.12 – 2026-12-03
+- ACT with no share of its own is worked out from the London capacity on the same layer: London % ÷ 0.715 × 0.285, rounded down to 6 decimals (the same as the Excel formula). It is shown in blue italics and updates when London lines change; typing a share overrides it
+- A note under the warnings shows each ACT calculation, e.g. "P$25M – London 24.9025% ÷ 71.5% × 28.5% = ACT 9.9262%"
+
 ## v1.11.1 – 2026-11-17
 - Excel and PDF exports load their libraries from a second source if the first is unreachable
 

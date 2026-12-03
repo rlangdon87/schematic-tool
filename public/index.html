@@ -285,6 +285,7 @@ dialog.log::backdrop{background:rgba(0,0,0,.4)}
             <li><code>AIG $10M line</code> is a $ capacity line; the share is worked out</li>
             <li>An access point in brackets: <code>[London]</code>, <code>(Bermuda)</code>, <code>(ACT)</code></li>
             <li><code>ind</code> marks an indication; <code>declined</code> is listed, not placed</li>
+            <li><code>ACT</code> with no share follows London: London % on that layer ÷ 71.5% × 28.5%</li>
           </ul>
         </details>
       </div>
@@ -670,7 +671,7 @@ function parseTable(allRows = S.rows, m = S.map, hdr = S.hdr){
       if(/(^|,\s*)premium/.test(calc)) prem = null;
     }
     const st = statusOf(get(r,"status")+" "+(m.status==null?get(r,"note"):""));
-    if(share==null && line==null && prem==null && st!=="declined") return;   // notes, headings, blank lines
+    if(share==null && line==null && prem==null && st!=="declined" && !isACT(name)) return;   // notes, headings, blank lines (an ACT row needs no share: it follows London)
     raw.push({row:rowNo, market:name, ap:normAP(get(r,"ap")), limit:curLayer.limit, attach:curLayer.attach,
               share, line, prem, price, status:st, note:String(get(r,"note")??"").trim()});
   });
@@ -725,7 +726,8 @@ function parseText(text){
       const q = parseQuote(seg);
       if(q.name) name = name || q.name; if(q.ap) ap = ap || q.ap;
       if(parts.length===1 && q.L && q.share==null && q.prem==null && q.price==null && q.line==null && q.status==="firm"){ cur = q.L; curLabel = q.name; return; }
-      if(q.share==null && q.line==null && q.status!=="declined"){ if(parts.length===1) unread.push({n:i+1, text:line}); return; }
+      if(!q.name && !name && q.ap==="Aon facility" && /\bact\b/i.test(seg)) q.name = "ACT";
+      if(q.share==null && q.line==null && q.status!=="declined" && !isACT(q.name || name)){ if(parts.length===1) unread.push({n:i+1, text:line}); return; }
       const T = q.L || cur;
       if(!T){ unread.push({n:i+1, text: parts.length>1 ? seg : line, why:"no layer above it"}); return; }
       raw.push({row:i+1, market:q.name || name || "Unnamed market", ap:q.ap || ap, limit:T.limit, attach:T.attach, label: q.L?"":curLabel,
@@ -740,6 +742,10 @@ function parseText(text){
    Layer 100% premium = the 100% Layer Premium column if given,
      otherwise Σ carrier premium ÷ Σ their share (carriers with both)
    A carrier with a share but no premium = share × layer 100% premium (shown as calculated) */
+/* ACT (Aon's facility) follows London: its share of a layer is the London capacity on that layer ÷ 0.715 × 0.285,
+   rounded down to 6 decimals – the same as the Excel formula =ROUNDDOWN(SUM((London%)/0.715)*0.285,6). */
+const isACT = name => /\bact\b|aon client treaty/i.test(String(name||""));
+const actShare = londonPct => Math.floor(londonPct/100/0.715*0.285*1e6 + 1e-9)/1e6*100;
 function build({raw, unread, problem}){
   const layers = new Map();
   raw.forEach(x => {
@@ -751,11 +757,16 @@ function build({raw, unread, problem}){
     if((share==null || isNaN(share)) && x.line){ share = x.line / x.limit * 100; shareCalc = true; }
     const mk = mkey(x.market);
     const ap = S.apSet[mk] || x.ap || apFromName(x.market);
-    L.lines.push({...x, share: share||0, ap, prem: x.prem, premCalc:false, shareCalc, lineCalc: !x.line});
+    const actAuto = isACT(x.market) && (share==null || isNaN(share)) && !x.line && x.status!=="declined";
+    L.lines.push({...x, share: share||0, ap, prem: x.prem, premCalc:false, shareCalc: shareCalc || actAuto, lineCalc: !x.line, actAuto});
   });
   const out = [...layers.values()].sort((a,b)=>a.attach-b.attach || a.limit-b.limit);   // primary first, then by attachment
   let calcCount = 0;
   out.forEach(L => {
+    // ACT with no share given: worked out from the London capacity on this layer
+    const london = L.lines.filter(l => l.ap==="London" && l.status!=="declined" && !l.actAuto && !isACT(l.market)).reduce((s2,l)=>s2+l.share,0);
+    L.act = null;
+    L.lines.filter(l=>l.actAuto).forEach(l => { l.share = actShare(london); L.act = {london, share:l.share}; });
     const live = L.lines.filter(l=>l.status!=="declined");
     // 100% layer premium
     const explicit = live.map(l=>l.price).filter(v=>v);
@@ -928,12 +939,13 @@ function issuesHtml(layers, unread, calc){
     if(L.missingPrem && !noPremAtAll) add("noprem","warn","No premium",`${layerName(L)} – ${L.missingPrem} line${L.missingPrem>1?"s have":" has"} no premium and nothing to calculate it from`);
   });
   if(overlap) add("overlap","info","Layers overlap",`Quotes on ${layers.map(layerName).join(", ")} are shown as ${bands.length} stacked layers; a line on a bigger layer runs through each one it covers`);
+  layers.forEach(L => { if(L.act) add("act","info","ACT from London",`${layerName(L)} – London ${fmtPct(L.act.london, 4)} ÷ 71.5% × 28.5% = ACT ${fmtPct(L.act.share, 4)}`); });
   if(calc) add("calc","info",`${calc} calculated`,"Premium worked out from share × the layer's 100% premium");
   if(unread.length) sum.unread = {cls:"warn", n:unread.length};
   const label = {
     gap: n => n>1 ? `${n} gaps in tower` : "Gap in tower", open: n => `${n} layer${n>1?"s":""} open`, over: n => `${n} overplaced`,
     ind: n => `${n} layer${n>1?"s":""} with indications`, noprem: () => noPremAtAll ? "No premiums" : "Missing premiums",
-    unread: n => `${n} line${n>1?"s":""} not read`, overlap: () => "Layers overlap", calc: () => `${calc} premiums calculated`
+    unread: n => `${n} line${n>1?"s":""} not read`, act: () => "ACT from London", overlap: () => "Layers overlap", calc: () => `${calc} premiums calculated`
   };
   const ok = !(sum.open || sum.over || sum.gap);
   const chips = (ok ? `<span class="chip ok">Fully placed</span>` : "") + Object.keys(label).filter(g=>sum[g]).map(g=>`<span class="chip ${sum[g].cls}">${label[g](sum[g].n)}</span>`).join("");
@@ -1717,6 +1729,9 @@ $("#xlsxOut").onclick = () => downloadXlsx();
 
 /* ================= Version history (newest first; bump on every change pushed to main) ================= */
 const VERSIONS = [
+  {v:"1.12", date:"2026-12-03", notes:[
+    "ACT with no share of its own is worked out from the London capacity on the same layer: London % \u00f7 0.715 \u00d7 0.285, rounded down to 6 decimals (the same as the Excel formula). It is shown in blue italics and updates when London lines change; typing a share overrides it",
+    "A note under the warnings shows each ACT calculation, e.g. \"P$25M \u2013 London 24.9025% \u00f7 71.5% \u00d7 28.5% = ACT 9.9262%\""]},
   {v:"1.11.1", date:"2026-11-17", notes:[
     "Excel and PDF exports load their libraries from a second source if the first is unreachable"]},
   {v:"1.11", date:"2026-11-17", notes:[
